@@ -88,10 +88,14 @@ Power::Power()
 }
 
 ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
-    LOG(DEBUG) << "Power setMode: " << toString(type) << " to: " << enabled;
-    ATRACE_NAME(("M:" + toString(type) + ":" + (enabled ? "on" : "off")).c_str());
+    const std::string typeName = toString(type);
+    LOG(DEBUG) << "Power setMode: " << typeName << " to: " << enabled;
+    std::optional<::android::ScopedTrace> trace;
+    if (ATRACE_ENABLED()) {
+        trace.emplace(ATRACE_TAG, ("M:" + typeName + ":" + (enabled ? "on" : "off")).c_str());
+    }
     if (HintManager::GetInstance()->IsAdpfSupported()) {
-        PowerSessionManager<>::getInstance()->updateHintMode(toString(type), enabled);
+        PowerSessionManager<>::getInstance()->updateHintMode(typeName, enabled);
     }
     if (setDeviceSpecificMode(type, enabled)) {
         return ndk::ScopedAStatus::ok();
@@ -130,9 +134,9 @@ ndk::ScopedAStatus Power::setMode(Mode type, bool enabled) {
             [[fallthrough]];
         default:
             if (enabled) {
-                HintManager::GetInstance()->DoHint(toString(type));
+                HintManager::GetInstance()->DoHint(typeName);
             } else {
-                HintManager::GetInstance()->EndHint(toString(type));
+                HintManager::GetInstance()->EndHint(typeName);
             }
             break;
     }
@@ -152,7 +156,11 @@ ndk::ScopedAStatus Power::isModeSupported(Mode type, bool *_aidl_return) {
 
 ndk::ScopedAStatus Power::setBoost(Boost type, int32_t durationMs) {
     LOG(DEBUG) << "Power setBoost: " << toString(type) << " duration: " << durationMs;
-    ATRACE_NAME(("B:" + toString(type) + ":" + std::to_string(durationMs)).c_str());
+    std::optional<::android::ScopedTrace> trace;
+    if (ATRACE_ENABLED()) {
+        trace.emplace(ATRACE_TAG,
+                      ("B:" + toString(type) + ":" + std::to_string(durationMs)).c_str());
+    }
     switch (type) {
         case Boost::INTERACTION:
             if (mSustainedPerfModeOn) {
