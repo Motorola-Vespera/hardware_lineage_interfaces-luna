@@ -63,10 +63,15 @@ struct sched_attr {
     __u32 sched_util_max;
 };
 
-static int set_uclamp(int tid, UclampRange range) {
-    // Ensure min and max are bounded by the range limits and each other
+// Bound min and max by the range limits and by each other.
+static UclampRange clampUclampRange(UclampRange range) {
     range.uclampMin = std::min(std::max(kUclampMin, range.uclampMin), kUclampMax);
     range.uclampMax = std::min(std::max(range.uclampMax, range.uclampMin), kUclampMax);
+    return range;
+}
+
+// Expects a range already bounded by clampUclampRange().
+static int set_uclamp(int tid, const UclampRange &range) {
     sched_attr attr = {};
     attr.size = sizeof(attr);
 
@@ -181,6 +186,7 @@ void PowerSessionManager<HintManagerT>::removePowerSession(int64_t sessionId) {
 
         mSessionTaskMap.replace(sessionId, {}, &addedThreads, &removedThreads);
         mSessionTaskMap.remove(sessionId);
+        forgetAppliedUclampLocked(removedThreads);
     }
 
     for (auto tid : removedThreads) {
@@ -213,6 +219,9 @@ void PowerSessionManager<HintManagerT>::setThreadsFromPowerSession(
     {
         std::lock_guard<std::mutex> lock(mSessionTaskMapMutex);
         mSessionTaskMap.replace(sessionId, threadIds, &addedThreads, &removedThreads);
+        // Membership changes re-apply uclamp from scratch for the affected threads.
+        forgetAppliedUclampLocked(addedThreads);
+        forgetAppliedUclampLocked(removedThreads);
     }
 
     auto profiles = getSessionTaskProfiles(sessionId, true);
@@ -540,6 +549,16 @@ void PowerSessionManager<HintManagerT>::applyUclampLocked(
                 mSessionTaskMap.getTaskVoteRange(*tidIter, timePoint, uclampRange,
                                                  config->mUclampMaxEfficientBase,
                                                  config->mUclampMaxEfficientOffset);
+                uclampRange = clampUclampRange(uclampRange);
+                // Votes are re-applied on every reported frame; skip the syscall when the
+                // thread already runs with this range.
+                auto applied = mAppliedUclamp.find(*tidIter);
+                if (applied != mAppliedUclamp.end() &&
+                    applied->second.uclampMin == uclampRange.uclampMin &&
+                    applied->second.uclampMax == uclampRange.uclampMax) {
+                    tidIter++;
+                    continue;
+                }
                 int stat = set_uclamp(*tidIter, uclampRange);
                 if (stat == ESRCH) {
                     ALOGV("Removing dead thread %d from hint session %s.", *tidIter,
@@ -547,14 +566,33 @@ void PowerSessionManager<HintManagerT>::applyUclampLocked(
                     if (mSessionTaskMap.removeDeadTaskSessionMap(sessionId, *tidIter)) {
                         ALOGV("Removed dead thread-session map.");
                     }
+                    if (applied != mAppliedUclamp.end()) {
+                        mAppliedUclamp.erase(applied);
+                    }
                     tidIter = threadList.erase(tidIter);
                 } else {
+                    if (stat != 0) {
+                        if (applied != mAppliedUclamp.end()) {
+                            mAppliedUclamp.erase(applied);
+                        }
+                    } else if (applied != mAppliedUclamp.end()) {
+                        applied->second = uclampRange;
+                    } else {
+                        mAppliedUclamp.emplace(*tidIter, uclampRange);
+                    }
                     tidIter++;
                 }
             }
         }
 
         sessValPtr->lastUpdatedTime = timePoint;
+    }
+}
+
+template <class HintManagerT>
+void PowerSessionManager<HintManagerT>::forgetAppliedUclampLocked(const std::vector<pid_t> &tids) {
+    for (const pid_t tid : tids) {
+        mAppliedUclamp.erase(tid);
     }
 }
 

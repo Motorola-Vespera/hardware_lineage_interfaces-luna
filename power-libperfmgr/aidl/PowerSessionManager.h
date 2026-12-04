@@ -22,6 +22,7 @@
 
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 
 #include "AppHintDesc.h"
 #include "BackgroundWorker.h"
@@ -120,6 +121,10 @@ class PowerSessionManager : public Immobile {
     // Calculate uclamp range
     void applyUclampLocked(int64_t sessionId, std::chrono::steady_clock::time_point timePoint)
             REQUIRES(mSessionTaskMapMutex);
+    // Drop cached uclamp state so the next apply issues sched_setattr for these threads.
+    void forgetAppliedUclampLocked(const std::vector<pid_t> &tids) REQUIRES(mSessionTaskMapMutex);
+    // Last uclamp range successfully applied to each session thread.
+    std::unordered_map<pid_t, UclampRange> mAppliedUclamp GUARDED_BY(mSessionTaskMapMutex);
 
     void applyGpuVotesLocked(int64_t sessionId, std::chrono::steady_clock::time_point timePoint)
             REQUIRES(mSessionTaskMapMutex);
